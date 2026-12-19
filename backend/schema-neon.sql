@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS posts (
   facebook_post_id TEXT,
   page_id TEXT,
   media_files JSONB NOT NULL DEFAULT '[]',
+  ai_generated BOOLEAN NOT NULL DEFAULT FALSE,
+  thumbnail_file JSONB,
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
 );

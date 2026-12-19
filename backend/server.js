@@ -80,6 +80,11 @@ function toDto(p) {
     scheduledAt: p.scheduledAt || null, status: p.status,
     failureReason: p.failureReason || null, facebookPostId: p.facebookPostId || null,
     pageId: p.pageId || null,
+    aiGenerated: p.aiGenerated === true,
+    thumbnail: p.thumbnailFile ? {
+      url: `${(process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '')}/uploads/${path.basename(p.thumbnailFile.path)}`,
+      mimetype: p.thumbnailFile.mimetype, filename: p.thumbnailFile.filename,
+    } : null,
     media: media.mediaFor(p).map((f) => ({
       url: f.url, mimetype: f.mimetype, filename: f.filename,
       ...(f.posterUrl ? { posterUrl: f.posterUrl } : {}),
@@ -116,7 +121,7 @@ app.get('/api/drafts', (req, res) => res.json(
 ));
 
 app.post('/api/posts', (req, res) => {
-  const { type, caption, hashtags, scheduledAt, status, publishNow, pageId, tempMediaIds } = req.body || {};
+  const { type, caption, hashtags, scheduledAt, status, publishNow, pageId, tempMediaIds, aiGenerated, thumbnailTempId } = req.body || {};
   if (!TYPES.has(type)) return res.status(400).json({ error: 'type must be post, reel or story' });
   // Caption may be empty (stories have none; a reel or post can be media-only).
   // The clients still require text OR media before they send anything.
@@ -139,8 +144,13 @@ app.post('/api/posts', (req, res) => {
   if (createStatus === 'scheduled' && Date.parse(scheduledAt) < Date.now() + 2 * 60 * 1000) {
     return res.status(400).json({ error: 'Pick a time at least 2 minutes ahead.' });
   }
+  if (aiGenerated !== undefined && typeof aiGenerated !== 'boolean') {
+    return res.status(400).json({ error: 'aiGenerated must be a boolean' });
+  }
   const post = {
     id: crypto.randomUUID(), type, caption: caption.trim(),
+    aiGenerated: aiGenerated === true,
+    thumbnailFile: type === 'reel' ? store.claimThumbnail(thumbnailTempId) : null,
     hashtags: hashtags || null, scheduledAt: scheduledAt || null,
     status: createStatus === 'scheduled' && !scheduledAt ? 'draft' : createStatus,
     failureReason: null, facebookPostId: null,
@@ -231,7 +241,7 @@ app.patch('/api/posts/:id', (req, res) => {
   if (post.status === 'published' || post.status === 'publishing') {
     return res.status(400).json({ error: 'a published post cannot be edited' });
   }
-  const { type, caption, hashtags, scheduledAt, status, pageId, tempMediaIds, keepMedia } = req.body || {};
+  const { type, caption, hashtags, scheduledAt, status, pageId, tempMediaIds, keepMedia, aiGenerated, thumbnailTempId, clearThumbnail } = req.body || {};
   if (type !== undefined && !TYPES.has(type)) {
     return res.status(400).json({ error: 'type must be post, reel or story' });
   }
@@ -263,7 +273,22 @@ app.patch('/api/posts/:id', (req, res) => {
   if (effectiveStatus === 'scheduled' && Date.parse(nextScheduledAt) < Date.now() + 2 * 60 * 1000) {
     return res.status(400).json({ error: 'Pick a time at least 2 minutes ahead.' });
   }
+  if (aiGenerated !== undefined && typeof aiGenerated !== 'boolean') {
+    return res.status(400).json({ error: 'aiGenerated must be a boolean' });
+  }
   if (type !== undefined) post.type = type;
+  if (aiGenerated !== undefined) post.aiGenerated = aiGenerated;
+  if (clearThumbnail === true && post.thumbnailFile) {
+    media.deleteMedia({ mediaFiles: [], thumbnailFile: post.thumbnailFile });
+    post.thumbnailFile = null;
+  }
+  if (thumbnailTempId) {
+    const thumb = store.claimThumbnail(thumbnailTempId);
+    if (thumb) {
+      if (post.thumbnailFile) media.deleteMedia({ mediaFiles: [], thumbnailFile: post.thumbnailFile });
+      post.thumbnailFile = thumb;
+    }
+  }
   if (caption !== undefined) post.caption = caption.trim();
   if (hashtags !== undefined) post.hashtags = hashtags || null;
   if (scheduledAt !== undefined) post.scheduledAt = scheduledAt || null;
@@ -501,6 +526,7 @@ function sweepTempMedia() {
   // its posterUrl.
   const referenced = new Set();
   for (const p of store.allPosts()) {
+    if (p.thumbnailFile) referenced.add(path.basename(p.thumbnailFile.path || ''));
     for (const f of p.mediaFiles || []) {
       referenced.add(path.basename(f.path || ''));
       if (f.posterPath) referenced.add(path.basename(f.posterPath));

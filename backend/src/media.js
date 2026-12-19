@@ -465,6 +465,20 @@ async function addMedia(post, file) {
 }
 
 function deleteMedia(post) {
+  if (post.thumbnailFile) {
+    const t = post.thumbnailFile;
+    try { fs.unlinkSync(t.path); } catch { /* already gone */ }
+    if (t.objectName) {
+      mediaStore.deleteFromOracle(t.objectName).catch((e) => {
+        console.error('[media] Oracle thumbnail delete failed:', e.message);
+      });
+      if (mediaStore.neonConfigured()) {
+        mediaStore.deleteFromNeon(t.objectName).catch((e) => {
+          console.error('[media] Neon thumbnail delete failed:', e.message);
+        });
+      }
+    }
+  }
   for (const f of post.mediaFiles || []) {
     try { fs.unlinkSync(f.path); } catch { /* already gone */ }
     deletePoster(f);
@@ -484,7 +498,8 @@ function deleteMedia(post) {
 // Re-download any local file that is missing (e.g. after the VM was
 // rebuilt) from the Oracle bucket, so /uploads keeps serving it.
 async function ensureLocalFiles(post) {
-  for (const f of post.mediaFiles || []) {
+  const entries = [...(post.mediaFiles || []), ...(post.thumbnailFile ? [post.thumbnailFile] : [])];
+  for (const f of entries) {
     if (!f.objectName) continue;
     try {
       fs.accessSync(f.path, fs.constants.F_OK);

@@ -207,13 +207,23 @@ module.exports = {
     state.tempMedia = state.tempMedia.filter((t) => t.id !== id);
     saveJson(state);
   },
+  // Claim one staged image as a reel's custom thumbnail. Returns the
+  // thumbnail entry or null (missing id / not an image).
+  claimThumbnail: (id) => {
+    if (!id) return null;
+    const t = state.tempMedia.find((x) => x.id === id);
+    if (!t || !(t.mimetype || '').startsWith('image/')) return null;
+    state.tempMedia = state.tempMedia.filter((x) => x.id !== id);
+    saveJson(state);
+    return { path: t.path, filename: t.filename, mimetype: t.mimetype, objectName: t.objectName };
+  },
   claimTempMedia: (ids) => {
     const claimed = [];
     const claimedIds = new Set();
     for (const id of ids || []) {
       const t = state.tempMedia.find((x) => x.id === id);
       if (!t) continue;
-      claimed.push({ path: t.path, filename: t.filename, mimetype: t.mimetype, objectName: t.objectName });
+      claimed.push({ path: t.path, filename: t.filename, mimetype: t.mimetype, objectName: t.objectName, ...(t.posterPath ? { posterPath: t.posterPath, posterObjectName: t.posterObjectName } : {}) });
       claimedIds.add(t.id);
     }
     if (claimedIds.size > 0) {

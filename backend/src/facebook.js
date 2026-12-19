@@ -146,6 +146,64 @@ async function pagePictureUrl(pageId, token) {
   } catch { return null; }
 }
 
+// AI-generated disclosure. Reels and video stories accept is_ai_generated
+// in the finish call; feed posts/photos/videos only via the v27.0 edit
+// endpoint after publishing. Best-effort: a label failure never fails or
+// duplicates the publish, it is logged for a manual fix.
+async function applyAiLabel(facebookPostId, page) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      await graph(`/${facebookPostId}`, {
+        method: 'POST', params: { is_ai_generated: 'true' }, token: page.token,
+      });
+      return;
+    } catch (e) {
+      if (attempt === 3) console.error('[facebook] AI label failed for', facebookPostId, e.message);
+      else await new Promise((r) => setTimeout(r, attempt * 5000));
+    }
+  }
+}
+
+// Custom reel cover: POST /{video-id}/thumbnails with the image bytes as
+// multipart `source` and is_preferred=true. Facebook may still be
+// processing the video right after finish, so retry a few times.
+// Best-effort like the AI label.
+async function applyReelThumbnail(videoId, thumbnailFile, page) {
+  let bytes;
+  try {
+    bytes = thumbnailFile.path
+      ? fs.readFileSync(thumbnailFile.path)
+      : Buffer.from(await (await fetch(thumbnailFile.url, { signal: AbortSignal.timeout(30 * 1000) })).arrayBuffer());
+  } catch (e) {
+    console.error('[facebook] reel thumbnail unreadable:', e.message);
+    return;
+  }
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      const form = new FormData();
+      form.append('source', new Blob([bytes], { type: thumbnailFile.mimetype || 'image/jpeg' }), 'thumbnail.jpg');
+      form.append('is_preferred', 'true');
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 60 * 1000);
+      let res;
+      try {
+        res = await fetch(`${GRAPH}/${videoId}/thumbnails`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${page.token}` },
+          body: form,
+          signal: ctrl.signal,
+        });
+      } finally { clearTimeout(timer); }
+      if (res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data?.error?.message || `thumbnail upload ${res.status}`);
+    } catch (e) {
+      if (attempt === 4) console.error('[facebook] reel thumbnail failed for', videoId, e.message);
+      else await new Promise((r) => setTimeout(r, attempt * 10000));
+    }
+  }
+}
+
 async function publishPost(post, mediaFiles) {
   const page = pageFor(post);
   if (!page) {
@@ -155,6 +213,7 @@ async function publishPost(post, mediaFiles) {
   const params = { message: post.caption };
   if (mediaFiles.length === 0) {
     const body = await graph(`/${page.id}/feed`, { params, method: 'POST', token: page.token });
+    if (post.aiGenerated && body.id) await applyAiLabel(body.id, page);
     return { ok: true, facebookPostId: body.id };
   }
   if (post.type === 'reel') return publishReel(post, mediaFiles, page);
@@ -163,6 +222,7 @@ async function publishPost(post, mediaFiles) {
       params: { ...params, file_url: mediaFiles[0].url, description: post.caption },
       method: 'POST', token: page.token,
     });
+    if (post.aiGenerated && body.id) await applyAiLabel(body.id, page);
     return { ok: true, facebookPostId: body.id };
   }
   const attached = [];
@@ -176,6 +236,7 @@ async function publishPost(post, mediaFiles) {
     params: { ...params, attached_media: JSON.stringify(attached) },
     method: 'POST', token: page.token,
   });
+  if (post.aiGenerated && body.id) await applyAiLabel(body.id, page);
   return { ok: true, facebookPostId: body.id };
 }
 
@@ -184,7 +245,7 @@ async function publishStory(post, mediaFiles, page) {
     return { ok: false, reason: 'Story needs one photo or video' };
   }
   if (mediaFiles[0].mimetype.startsWith('video/')) {
-    return publishVideoStory(mediaFiles[0], page);
+    return publishVideoStory(mediaFiles[0], page, post.aiGenerated === true);
   }
   if (!mediaFiles[0].mimetype.startsWith('image/')) {
     return { ok: false, reason: 'Story needs one photo or video' };
@@ -211,7 +272,7 @@ async function publishStory(post, mediaFiles, page) {
 // poll must wait for the UPLOAD to finish, not for processing: Facebook
 // only starts processing/publishing once finish is called, so waiting
 // for processing_phase here timed out forever ("not_started").
-async function publishVideoStory(file, page) {
+async function publishVideoStory(file, page, aiGenerated) {
   const start = await graph(`/${page.id}/video_stories`, {
     params: { upload_phase: 'start' }, method: 'POST', token: page.token,
   });
@@ -266,7 +327,11 @@ async function publishVideoStory(file, page) {
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
   const finish = await graph(`/${page.id}/video_stories`, {
-    params: { upload_phase: 'finish', video_id: videoId }, method: 'POST', token: page.token,
+    params: {
+      upload_phase: 'finish', video_id: videoId,
+      ...(aiGenerated ? { is_ai_generated: 'true' } : {}),
+    },
+    method: 'POST', token: page.token,
   });
   return { ok: true, facebookPostId: finish.post_id };
 }
@@ -354,9 +419,11 @@ async function publishReel(post, mediaFiles, page) {
       video_id: videoId,
       video_state: 'PUBLISHED',
       description: post.caption || '',
+      ...(post.aiGenerated ? { is_ai_generated: 'true' } : {}),
     },
     method: 'POST', token: page.token,
   });
+  if (post.thumbnailFile) await applyReelThumbnail(videoId, post.thumbnailFile, page);
   return { ok: true, facebookPostId: finish.post_id || finish.id };
 }
 

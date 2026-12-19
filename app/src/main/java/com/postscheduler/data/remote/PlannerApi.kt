@@ -31,6 +31,8 @@ data class PostDto(
     val failureReason: String?,
     val facebookPostId: String?,
     val pageId: String? = null,
+    val aiGenerated: Boolean = false,
+    val thumbnail: MediaDto? = null,
     val media: List<MediaDto>? = null
 )
 
@@ -42,7 +44,9 @@ data class CreatePostRequest(
     val status: String,
     val publishNow: Boolean = false,
     val pageId: String? = null,
-    val tempMediaIds: List<String>? = null
+    val tempMediaIds: List<String>? = null,
+    val aiGenerated: Boolean = false,
+    val thumbnailTempId: String? = null
 )
 
 /** Edit a scheduled post or draft: the same fields as create, all optional
@@ -55,7 +59,10 @@ data class UpdatePostRequest(
     val status: String? = null,
     val pageId: String? = null,
     val tempMediaIds: List<String>? = null,
-    val keepMedia: List<String>? = null
+    val keepMedia: List<String>? = null,
+    val aiGenerated: Boolean? = null,
+    val thumbnailTempId: String? = null,
+    val clearThumbnail: Boolean? = null
 )
 
 // A file staged by the background upload (POST /api/media/temp). The id

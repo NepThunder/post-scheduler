@@ -29,6 +29,8 @@ function rowToPost(r) {
     status: r.status, failureReason: r.failure_reason || null,
     facebookPostId: r.facebook_post_id || null, pageId: r.page_id || null,
     mediaFiles: r.media_files || [],
+    aiGenerated: r.ai_generated === true,
+    thumbnailFile: r.thumbnail_file || null,
     createdAt: toIso(r.created_at), updatedAt: toIso(r.updated_at),
   };
 }
@@ -45,18 +47,21 @@ async function upsertPost(post) {
   const p = getPool();
   await p.query(
     `INSERT INTO posts (id, type, caption, hashtags, scheduled_at, status,
-       failure_reason, facebook_post_id, page_id, media_files, created_at, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       failure_reason, facebook_post_id, page_id, media_files, ai_generated, thumbnail_file, created_at, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
      ON CONFLICT (id) DO UPDATE SET type=EXCLUDED.type, caption=EXCLUDED.caption,
        hashtags=EXCLUDED.hashtags, scheduled_at=EXCLUDED.scheduled_at,
        status=EXCLUDED.status, failure_reason=EXCLUDED.failure_reason,
        facebook_post_id=EXCLUDED.facebook_post_id, page_id=EXCLUDED.page_id,
-       media_files=EXCLUDED.media_files, created_at=EXCLUDED.created_at,
+       media_files=EXCLUDED.media_files, ai_generated=EXCLUDED.ai_generated,
+       thumbnail_file=EXCLUDED.thumbnail_file, created_at=EXCLUDED.created_at,
        updated_at=EXCLUDED.updated_at`,
     [post.id, post.type, post.caption || '', post.hashtags || null,
      post.scheduledAt || null, post.status, post.failureReason || null,
      post.facebookPostId || null, post.pageId || null,
      JSON.stringify(post.mediaFiles || []),
+     post.aiGenerated === true,
+     post.thumbnailFile ? JSON.stringify(post.thumbnailFile) : null,
      post.createdAt || new Date().toISOString(),
      post.updatedAt || new Date().toISOString()],
   );

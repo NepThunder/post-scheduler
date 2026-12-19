@@ -11,6 +11,8 @@ CREATE TABLE posts (
   facebook_post_id VARCHAR2(100),
   page_id VARCHAR2(50),
   media_files CLOB DEFAULT '[]',
+  ai_generated NUMBER(1) DEFAULT 0,
+  thumbnail_file CLOB,
   created_at TIMESTAMP NOT NULL,
   updated_at TIMESTAMP NOT NULL
 );

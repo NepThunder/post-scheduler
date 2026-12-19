@@ -38,6 +38,55 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
         _media.map { list -> list.any { it.state == UploadState.UPLOADING } }
             .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    // AI-generated disclosure toggle (post + reel; stories have no label
+    // parameter for photos, video stories get it too via the backend).
+    private val _aiGenerated = MutableStateFlow(false)
+    val aiGenerated: StateFlow<Boolean> = _aiGenerated.asStateFlow()
+    fun setAiGenerated(v: Boolean) { _aiGenerated.value = v; _dirty.value = true; persistPending() }
+
+    // Custom reel cover: one picked image staged like media, or the
+    // existing cover URL when editing.
+    private val _thumbnail = MutableStateFlow<PickedMedia?>(null)
+    val thumbnail: StateFlow<PickedMedia?> = _thumbnail.asStateFlow()
+    private val _existingThumbnailUrl = MutableStateFlow<String?>(null)
+    val existingThumbnailUrl: StateFlow<String?> = _existingThumbnailUrl.asStateFlow()
+    private var thumbnailCleared = false
+
+    fun setThumbnail(uri: Uri) {
+        _thumbnail.value?.tempId?.let { id -> viewModelScope.launch { repo.deleteTempMedia(id) } }
+        thumbnailCleared = false
+        _existingThumbnailUrl.value = null
+        _thumbnail.value = PickedMedia(uri, UploadState.UPLOADING)
+        _dirty.value = true
+        viewModelScope.launch {
+            runCatching { repo.uploadTempMedia(uri) }
+                .onSuccess { dto ->
+                    if (_thumbnail.value?.uri == uri) {
+                        _thumbnail.value = PickedMedia(uri, UploadState.DONE, tempId = dto.id)
+                        persistPending()
+                    }
+                }
+                .onFailure {
+                    if (_thumbnail.value?.uri == uri) {
+                        _thumbnail.value = PickedMedia(uri, UploadState.FAILED)
+                    }
+                }
+        }
+    }
+
+    fun retryThumbnail() {
+        _thumbnail.value?.let { setThumbnail(it.uri) }
+    }
+
+    fun removeThumbnail() {
+        _thumbnail.value?.tempId?.let { id -> viewModelScope.launch { repo.deleteTempMedia(id) } }
+        _thumbnail.value = null
+        if (_existingThumbnailUrl.value != null) thumbnailCleared = true
+        _existingThumbnailUrl.value = null
+        _dirty.value = true
+        persistPending()
+    }
+
     private fun isVideoUri(uri: Uri): Boolean =
         getApplication<Application>().contentResolver.getType(uri)?.startsWith("video/") == true
 
@@ -217,6 +266,11 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
         clearPending()
         editingPost = null
         _keptExisting.value = emptyList()
+        _aiGenerated.value = false
+        _thumbnail.value?.tempId?.let { id -> viewModelScope.launch { repo.deleteTempMedia(id) } }
+        _thumbnail.value = null
+        _existingThumbnailUrl.value = null
+        thumbnailCleared = false
         _caption.value = ""
         _schedule.value = defaultScheduleMillis()
         _scheduleUserSet.value = false
@@ -247,6 +301,10 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
         clearPending()
         editingPost = post
         _keptExisting.value = post.mediaList
+        _aiGenerated.value = post.aiGenerated
+        _thumbnail.value = null
+        _existingThumbnailUrl.value = post.thumbnailUrl
+        thumbnailCleared = false
         _type.value = post.type
         _caption.value = post.caption
         _schedule.value = post.scheduledAtMillis
@@ -261,6 +319,10 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
         clearPending()
         editingPost = null
         _keptExisting.value = emptyList()
+        _aiGenerated.value = false
+        _thumbnail.value = null
+        _existingThumbnailUrl.value = null
+        thumbnailCleared = false
         _scheduleUserSet.value = false
         _dirty.value = false
         _error.value = null
@@ -281,7 +343,9 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             repo.savePendingComposer(
                 PlannerRepository.PendingComposer(
-                    _type.value, caption, schedule, selectedPageId.value, done
+                    _type.value, caption, schedule, selectedPageId.value, done,
+                    aiGenerated = _aiGenerated.value,
+                    thumbnailTempId = _thumbnail.value?.takeIf { it.state == UploadState.DONE }?.tempId
                 )
             )
         }
@@ -313,7 +377,7 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
             return@launch
         }
         val type = if ((snap.type == PostType.REEL || snap.type == PostType.STORY) && snap.tempMediaIds.size != 1) PostType.POST else snap.type
-        val dto = repo.createRemoteDraft(type, snap.caption, snap.tempMediaIds, snap.scheduledAtMillis, snap.pageId)
+        val dto = repo.createRemoteDraft(type, snap.caption, snap.tempMediaIds, snap.scheduledAtMillis, snap.pageId, snap.aiGenerated, snap.thumbnailTempId)
             ?: run {
                 android.util.Log.w("RecoverDraft", "backend unreachable, snapshot kept for next launch")
                 return@launch // backend unreachable — keep the snapshot, retry next launch
@@ -358,6 +422,14 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (settled == null) {
             _error.value = "Still uploading — try again in a moment."
+            return@launch
+        }
+        if (_thumbnail.value?.state == UploadState.UPLOADING) {
+            _error.value = "Thumbnail still uploading — try again in a moment."
+            return@launch
+        }
+        if (_thumbnail.value?.state == UploadState.FAILED) {
+            _error.value = "Thumbnail failed to upload — retry it or remove it."
             return@launch
         }
         val picked = _media.value
@@ -413,13 +485,16 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
                 val updated = repo.updatePost(
                     editing, _type.value, caption, mediaUris, tempMediaIds, scheduledAtMillis, saveAsDraft,
                     keptExistingMedia = if (tempMediaIds.isEmpty()) _keptExisting.value else emptyList(),
-                    keepMedia = keepMedia
+                    keepMedia = keepMedia,
+                    aiGenerated = _aiGenerated.value,
+                    thumbnailTempId = _thumbnail.value?.tempId,
+                    clearThumbnail = thumbnailCleared
                 )
                 if (publishNow) repo.publishNow(updated)
                 editingPost = null
                 _keptExisting.value = emptyList()
             } else {
-                repo.createPost(_type.value, caption, mediaUris, tempMediaIds, scheduledAtMillis, publishNow, saveAsDraft)
+                repo.createPost(_type.value, caption, mediaUris, tempMediaIds, scheduledAtMillis, publishNow, saveAsDraft, _aiGenerated.value, _thumbnail.value?.tempId)
             }
         }.onSuccess {
             resetMediaAfterSave()

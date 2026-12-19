@@ -176,7 +176,9 @@ class PlannerRepository(context: Context) {
         val caption: String,
         val scheduledAtMillis: Long?,
         val pageId: String?,
-        val tempMediaIds: List<String>
+        val tempMediaIds: List<String>,
+        val aiGenerated: Boolean = false,
+        val thumbnailTempId: String? = null
     )
 
     suspend fun savePendingComposer(pending: PendingComposer?) {
@@ -191,6 +193,8 @@ class PlannerRepository(context: Context) {
             else put("scheduledAt", JSONObject.NULL)
             put("pageId", pending.pageId ?: JSONObject.NULL)
             put("tempMediaIds", org.json.JSONArray(pending.tempMediaIds))
+            put("aiGenerated", pending.aiGenerated)
+            put("thumbnailTempId", pending.thumbnailTempId ?: JSONObject.NULL)
         }.toString()
         settings.savePendingComposer(json)
     }
@@ -208,7 +212,9 @@ class PlannerRepository(context: Context) {
                 pageId = if (o.isNull("pageId")) null else o.optString("pageId"),
                 tempMediaIds = o.optJSONArray("tempMediaIds")?.let { arr ->
                     List(arr.length()) { arr.getString(it) }
-                } ?: emptyList()
+                } ?: emptyList(),
+                aiGenerated = o.optBoolean("aiGenerated", false),
+                thumbnailTempId = if (o.isNull("thumbnailTempId")) null else o.optString("thumbnailTempId").ifBlank { null }
             )
         }.getOrNull()
     }
@@ -222,14 +228,18 @@ class PlannerRepository(context: Context) {
         caption: String,
         tempMediaIds: List<String>,
         scheduledAtMillis: Long?,
-        pageId: String?
+        pageId: String?,
+        aiGenerated: Boolean = false,
+        thumbnailTempId: String? = null
     ): PostDto? = runCatching {
         api().createPost(
             CreatePostRequest(
                 type = type.toApi(), caption = caption, hashtags = null,
                 scheduledAt = scheduledAtMillis?.let { iso(it) },
                 status = "draft", publishNow = false, pageId = pageId,
-                tempMediaIds = tempMediaIds.ifEmpty { null }
+                tempMediaIds = tempMediaIds.ifEmpty { null },
+                aiGenerated = aiGenerated,
+                thumbnailTempId = if (type == PostType.REEL) thumbnailTempId else null
             )
         )
     }.getOrNull()
@@ -241,7 +251,9 @@ class PlannerRepository(context: Context) {
         tempMediaIds: List<String>,
         scheduledAtMillis: Long?,
         publishNow: Boolean,
-        saveAsDraft: Boolean = false
+        saveAsDraft: Boolean = false,
+        aiGenerated: Boolean = false,
+        thumbnailTempId: String? = null
     ): Post {
         val post = Post(
             id = UUID.randomUUID().toString(),
@@ -261,7 +273,8 @@ class PlannerRepository(context: Context) {
             // Tag the local row with the Page now, so it lands in the right
             // Page's queue immediately instead of waiting for the next
             // backend sync to fill it in.
-            pageId = currentPageId()
+            pageId = currentPageId(),
+            aiGenerated = aiGenerated
         )
         dao.upsert(post)
         // Best-effort backend sync; local copy stays even if this fails.
@@ -273,14 +286,16 @@ class PlannerRepository(context: Context) {
                     scheduledAt = scheduledAtMillis?.let { iso(it) },
                     status = post.status.toApi(), publishNow = publishNow,
                     pageId = currentPageId(),
-                    tempMediaIds = tempMediaIds.ifEmpty { null }
+                    tempMediaIds = tempMediaIds.ifEmpty { null },
+                    aiGenerated = aiGenerated,
+                    thumbnailTempId = if (type == PostType.REEL) thumbnailTempId else null
                 )
             )
             // Re-key the local row by the backend id (dropping the random
             // local-UUID row), so a later backend pull updates this same row
             // instead of adding a second copy of the post.
             dao.delete(post.id)
-            dao.upsert(post.copy(id = dto.id, backendId = dto.id))
+            dao.upsert(post.copy(id = dto.id, backendId = dto.id, thumbnailUrl = dto.thumbnail?.url))
             if (publishNow) {
                 runCatching { api().publishNow(dto.id) }
             }
@@ -312,7 +327,10 @@ class PlannerRepository(context: Context) {
         // list as keepMedia (by URL basename) so it deletes the removed
         // files; the local row keeps the kept URLs for its thumbnail.
         keptExistingMedia: List<String> = emptyList(),
-        keepMedia: List<String>? = null
+        keepMedia: List<String>? = null,
+        aiGenerated: Boolean = false,
+        thumbnailTempId: String? = null,
+        clearThumbnail: Boolean = false
     ): Post {
         val keptUris = keptExistingMedia.joinToString(",")
         val updated = post.copy(
@@ -323,6 +341,8 @@ class PlannerRepository(context: Context) {
             scheduledAtMillis = scheduledAtMillis,
             status = if (saveAsDraft || scheduledAtMillis == null) PostStatus.DRAFT else PostStatus.SCHEDULED,
             failureReason = null,
+            aiGenerated = aiGenerated,
+            thumbnailUrl = if (clearThumbnail) null else post.thumbnailUrl,
             updatedAtMillis = System.currentTimeMillis()
         )
         dao.upsert(updated)
@@ -335,7 +355,10 @@ class PlannerRepository(context: Context) {
                     scheduledAt = scheduledAtMillis?.let { iso(it) },
                     status = updated.status.toApi(), pageId = currentPageId(),
                     tempMediaIds = tempMediaIds.ifEmpty { null },
-                    keepMedia = keepMedia
+                    keepMedia = keepMedia,
+                    aiGenerated = aiGenerated,
+                    thumbnailTempId = if (type == PostType.REEL) thumbnailTempId else null,
+                    clearThumbnail = clearThumbnail
                 )
             )
         }.onFailure { e ->
@@ -489,7 +512,7 @@ private fun com.postscheduler.data.remote.PostDto.toLocal(): Post {
         },
         scheduledAtMillis = millis, status = status,
         failureReason = failureReason, backendId = id, publishedPostId = facebookPostId,
-        pageId = pageId
+        pageId = pageId, aiGenerated = aiGenerated, thumbnailUrl = thumbnail?.url
     )
 }
 
