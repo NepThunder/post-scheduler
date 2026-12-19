@@ -94,7 +94,7 @@ This is the setup I run in production. It is one way to do it. The [alternatives
 
 ```sh
 # On the VM (Ubuntu 24.04)
-sudo apt update && sudo apt install -y nodejs npm git
+sudo apt update && sudo apt install -y nodejs npm git ffmpeg libheif-examples
 git clone https://github.com/KarinaFromAespa/post-scheduler.git ~/post-scheduler
 cd ~/post-scheduler/backend
 npm install

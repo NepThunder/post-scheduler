@@ -84,6 +84,10 @@ function deletePoster(entry) {
 
 const ALLOWED_UPLOAD_MIMES = new Set([
   'image/jpeg', 'image/png', 'image/gif', 'image/webp',
+  // HEIC/HEIF are accepted only to be converted to JPEG at upload (see
+  // convertHeicToJpegIfNeeded) — Facebook's Page Photos API does not
+  // accept them, and neither app nor website can preview them reliably.
+  'image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence',
   'video/mp4', 'video/quicktime', 'video/webm',
 ]);
 
@@ -97,7 +101,8 @@ const upload = multer({
   // filename); a mismatch is caught again by detectMime on read.
   fileFilter: (req, file, cb) => {
     if (ALLOWED_UPLOAD_MIMES.has(file.mimetype)) return cb(null, true);
-    cb(new Error('unsupported media type — only JPEG, PNG, GIF, WebP photos and MP4/MOV/WebM videos are accepted'));
+    console.error(`[media] rejected upload with unsupported mimetype: ${file.mimetype || '(none)'}`);
+    cb(new Error('unsupported media type — only JPEG, PNG, GIF, WebP, HEIC/HEIF photos and MP4/MOV/WebM videos are accepted'));
   },
 });
 
@@ -122,9 +127,62 @@ function detectMime(filePath) {
     if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
     if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
     if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
-    if (buf.toString('ascii', 4, 8) === 'ftyp') return 'video/mp4';
+    if (buf.toString('ascii', 4, 8) === 'ftyp') {
+      // HEIC/HEIF, AVIF and MP4/MOV all share the ftyp box — the brand
+      // at bytes 8-12 is what tells them apart. Treating every ftyp as
+      // video/mp4 mislabels a HEIC photo as a video.
+      const brand = buf.toString('ascii', 8, 12);
+      if (['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs'].includes(brand)) return 'image/heic';
+      if (['mif1', 'mif2', 'msf1', 'mihf'].includes(brand)) return 'image/heif';
+      if (brand === 'avif' || brand === 'avis') return 'image/avif';
+      if (brand === 'qt  ') return 'video/quicktime';
+      return 'video/mp4';
+    }
   } catch { /* file gone — fall through */ }
   return null;
+}
+
+const HEIC_MIMES = new Set(['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence']);
+
+// Convert a HEIC/HEIF photo to JPEG in place, before it is stored.
+// Facebook's Page Photos API accepts JPEG/BMP/PNG/GIF/TIFF only, so a
+// HEIC handed to it fails at publish time; converting at upload also
+// makes the app/website preview work. Uses libheif's heif-convert
+// (Ubuntu package libheif-examples) rather than ffmpeg, whose HEIF
+// handling can return a single tile of a tiled phone photo instead of
+// the whole image. Quality 95 keeps the re-encode visually lossless;
+// Facebook recompresses on publish regardless. Returns the effective
+// mimetype. On failure the uploaded file is removed and an error is
+// thrown — storing an unconvertible HEIC would only fail later, at
+// publish time, with the media already in both buckets.
+async function convertHeicToJpegIfNeeded(filePath, mimetype) {
+  const detected = detectMime(filePath);
+  if (!HEIC_MIMES.has(mimetype) && !HEIC_MIMES.has(detected)) return mimetype;
+  const tmp = `${filePath}.converted.jpg`;
+  const fail = (message) => {
+    try { fs.unlinkSync(tmp); } catch { /* already gone */ }
+    try { fs.unlinkSync(filePath); } catch { /* already gone */ }
+    throw new Error(message);
+  };
+  let size;
+  try { size = fs.statSync(filePath).size; } catch { size = 0; }
+  await new Promise((resolve, reject) => {
+    execFile('heif-convert', ['-q', '95', '--quiet', filePath, tmp],
+      { timeout: 120 * 1000 }, (err) => (err ? reject(err) : resolve()));
+  }).catch((err) => {
+    console.error('[media] HEIC conversion failed:', err.message);
+    fail(err.code === 'ENOENT'
+      ? 'HEIC photos are not supported on this server yet (heif-convert is missing)'
+      : 'could not convert this HEIC photo to JPEG — try exporting it as JPEG and uploading again');
+  });
+  let newSize = 0;
+  try { newSize = fs.statSync(tmp).size; } catch { /* handled below */ }
+  if (!newSize || detectMime(tmp) !== 'image/jpeg') {
+    fail('could not convert this HEIC photo to JPEG — try exporting it as JPEG and uploading again');
+  }
+  try { fs.renameSync(tmp, filePath); } catch { fail('could not store the converted JPEG photo'); }
+  console.log(`[media] converted HEIC photo ${path.basename(filePath)}: ${size} bytes -> ${newSize} bytes JPEG`);
+  return 'image/jpeg';
 }
 
 // Facebook rejects any photo over 10 MB through the Graph API (error 100
@@ -237,9 +295,14 @@ async function addTempMedia(file) {
     path: file.path, filename: file.originalname, mimetype: file.mimetype,
     objectName, createdAt: new Date().toISOString(),
   };
-  // A photo over Facebook's 10 MB limit would fail at publish time — shrink
-  // it now, so the stored copy (local + both buckets) is already within limits.
-  entry.mimetype = await downscalePhotoIfNeeded(file.path, file.mimetype);
+  // HEIC becomes JPEG first (Facebook cannot publish HEIC), then a photo
+  // over Facebook's 10 MB limit is shrunk — both before storing, so the
+  // local copy and both buckets hold the publishable version.
+  entry.mimetype = await convertHeicToJpegIfNeeded(file.path, file.mimetype);
+  if (entry.mimetype === 'image/jpeg' && /\.hei[cf]$/i.test(entry.filename || '')) {
+    entry.filename = entry.filename.replace(/\.hei[cf]$/i, '.jpg');
+  }
+  entry.mimetype = await downscalePhotoIfNeeded(file.path, entry.mimetype);
   try {
     await mediaStore.uploadToOracle(objectName, file.path, entry.mimetype);
   } catch (e) {
@@ -289,9 +352,14 @@ async function addMedia(post, file) {
     path: file.path, filename: file.originalname, mimetype: file.mimetype,
     objectName,
   };
-  // A photo over Facebook's 10 MB limit would fail at publish time — shrink
-  // it now, so the stored copy (local + both buckets) is already within limits.
-  entry.mimetype = await downscalePhotoIfNeeded(file.path, file.mimetype);
+  // HEIC becomes JPEG first (Facebook cannot publish HEIC), then a photo
+  // over Facebook's 10 MB limit is shrunk — both before storing, so the
+  // local copy and both buckets hold the publishable version.
+  entry.mimetype = await convertHeicToJpegIfNeeded(file.path, file.mimetype);
+  if (entry.mimetype === 'image/jpeg' && /\.hei[cf]$/i.test(entry.filename || '')) {
+    entry.filename = entry.filename.replace(/\.hei[cf]$/i, '.jpg');
+  }
+  entry.mimetype = await downscalePhotoIfNeeded(file.path, entry.mimetype);
   try {
     await mediaStore.uploadToOracle(objectName, file.path, entry.mimetype);
   } catch (e) {
