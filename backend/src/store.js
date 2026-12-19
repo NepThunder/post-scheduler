@@ -101,6 +101,12 @@ async function dbSetPaused(paused) {
 // state from the Oracle primary, else the Neon DR copy. Then push the whole
 // state to both databases in the background to heal any missed write.
 async function init() {
+  // Fail closed: with Pages stored, a missing/malformed encryption key
+  // would silently store new tokens in plaintext and fail to decrypt the
+  // existing ones. Refuse to start instead of degrading quietly.
+  if (state.pages.length > 0 && !/^[0-9a-fA-F]{64}$/.test((process.env.TOKEN_ENCRYPTION_KEY || '').trim())) {
+    throw new Error('TOKEN_ENCRYPTION_KEY is missing or not 64 hex chars, but Pages are stored — refusing to start with plaintext token storage');
+  }
   const jsonEmpty = state.posts.length === 0 && state.pages.length === 0;
   if (jsonEmpty) {
     let loaded = null;

@@ -23,7 +23,7 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 function makePoster(videoPath) {
   const posterPath = `${videoPath}-poster.jpg`;
   return new Promise((resolve) => {
-    execFile('ffmpeg', ['-y', '-i', videoPath, '-ss', '0.5', '-frames:v', '1', '-q:v', '4', posterPath], (err) => {
+    execFile('ffmpeg', ['-y', '-i', videoPath, '-ss', '0.5', '-frames:v', '1', '-q:v', '4', posterPath], { timeout: 60 * 1000 }, (err) => {
       if (err) {
         console.error('[media] poster failed:', videoPath, err.message);
         resolve(null);
@@ -102,7 +102,7 @@ const upload = multer({
   fileFilter: (req, file, cb) => {
     if (ALLOWED_UPLOAD_MIMES.has(file.mimetype)) return cb(null, true);
     console.error(`[media] rejected upload with unsupported mimetype: ${file.mimetype || '(none)'}`);
-    cb(new Error('unsupported media type — only JPEG, PNG, GIF, WebP, HEIC/HEIF photos and MP4/MOV/WebM videos are accepted'));
+    const err = new Error('unsupported media type — only JPEG, PNG, GIF, WebP, HEIC/HEIF photos and MP4/MOV/WebM videos are accepted'); err.statusCode = 400; cb(err);
   },
 });
 
@@ -127,6 +127,7 @@ function detectMime(filePath) {
     if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
     if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
     if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+    if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'video/webm';
     if (buf.toString('ascii', 4, 8) === 'ftyp') {
       // HEIC/HEIF, AVIF and MP4/MOV all share the ftyp box — the brand
       // at bytes 8-12 is what tells them apart. Treating every ftyp as
@@ -162,7 +163,9 @@ async function convertHeicToJpegIfNeeded(filePath, mimetype) {
   const fail = (message) => {
     try { fs.unlinkSync(tmp); } catch { /* already gone */ }
     try { fs.unlinkSync(filePath); } catch { /* already gone */ }
-    throw new Error(message);
+    const err = new Error(message);
+    err.statusCode = 400;
+    throw err;
   };
   let size;
   try { size = fs.statSync(filePath).size; } catch { size = 0; }
@@ -200,7 +203,7 @@ const FB_PHOTO_MAX_EDGE = 2048;
 
 function photoDimensions(filePath) {
   return new Promise((resolve) => {
-    execFile('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', filePath], (err, out) => {
+    execFile('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', filePath], { timeout: 30 * 1000 }, (err, out) => {
       if (err) return resolve(null);
       const m = /(\d+),(\d+)/.exec(out);
       resolve(m ? { width: Number(m[1]), height: Number(m[2]) } : null);
@@ -209,11 +212,11 @@ function photoDimensions(filePath) {
 }
 
 function ffmpegResize(src, dst, toJpeg) {
-  const args = ['-y', '-i', src, '-vf', `scale=${FB_PHOTO_MAX_EDGE}:${FB_PHOTO_MAX_EDGE}:force_original_aspect_ratio=decrease`];
+  const args = ['-y', '-i', src, '-map_metadata', '-1', '-vf', `scale=${FB_PHOTO_MAX_EDGE}:${FB_PHOTO_MAX_EDGE}:force_original_aspect_ratio=decrease`];
   if (toJpeg) args.push('-q:v', '2');
   args.push(dst);
   return new Promise((resolve) => {
-    execFile('ffmpeg', args, (err) => resolve(!err));
+    execFile('ffmpeg', args, { timeout: 120 * 1000 }, (err) => resolve(!err));
   });
 }
 
@@ -288,6 +291,93 @@ function tempObjectName() {
   return `temp/${crypto.randomUUID()}`;
 }
 
+
+// CPU work (HEIC conversion, downscale, EXIF strip, poster) is capped at
+// 2 concurrent jobs — the VM has 1 GB RAM and parallel 200 MB uploads
+// must not each spawn ffmpeg/libheif at once.
+let cpuActive = 0;
+const cpuQueue = [];
+function withCpuSlot(fn) {
+  return new Promise((resolve, reject) => {
+    const run = async () => {
+      cpuActive++;
+      try { resolve(await fn()); } catch (e) { reject(e); } finally {
+        cpuActive--;
+        const next = cpuQueue.shift();
+        if (next) next();
+      }
+    };
+    if (cpuActive < 2) run(); else cpuQueue.push(run);
+  });
+}
+
+function clientError(message) {
+  const err = new Error(message);
+  err.statusCode = 400;
+  return err;
+}
+
+// The declared MIME type got the file past the filter; verify the actual
+// content matches before it is stored or parsed further. HEIC mislabelled
+// as JPEG is already converted by the time this runs.
+function validateContent(filePath, mimetype) {
+  const detected = detectMime(filePath);
+  const videoFamily = ['video/mp4', 'video/quicktime'];
+  const ok = detected === mimetype
+    || (videoFamily.includes(detected) && videoFamily.includes(mimetype));
+  if (!ok) {
+    try { fs.unlinkSync(filePath); } catch { /* already gone */ }
+    throw clientError('file content does not match its declared media type');
+  }
+  return detected;
+}
+
+const MAX_IMAGE_PIXELS = 100 * 1000 * 1000;
+async function rejectOversizedImage(filePath, mimetype) {
+  if (!mimetype.startsWith('image/')) return;
+  const dims = await photoDimensions(filePath);
+  if (dims && dims.width * dims.height > MAX_IMAGE_PIXELS) {
+    try { fs.unlinkSync(filePath); } catch { /* already gone */ }
+    throw clientError('image dimensions are too large');
+  }
+}
+
+// Strip EXIF/metadata (GPS, device serials) before storage: /uploads is
+// public to anyone with the URL until publish, and Facebook strips EXIF
+// anyway. ffmpeg auto-rotates from the orientation tag, then
+// -map_metadata -1 drops the rest. GIF is skipped (animation).
+async function stripMetadata(filePath, mimetype) {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimetype)) return;
+  const ext = mimetype === 'image/png' ? 'png' : mimetype === 'image/webp' ? 'webp' : 'jpg';
+  const tmp = `${filePath}.stripped.${ext}`;
+  const args = ['-y', '-i', filePath, '-map_metadata', '-1'];
+  if (mimetype !== 'image/png') args.push('-q:v', '2');
+  args.push(tmp);
+  const ok = await new Promise((resolve) => {
+    execFile('ffmpeg', args, { timeout: 120 * 1000 }, (err) => resolve(!err));
+  });
+  if (!ok) {
+    try { fs.unlinkSync(tmp); } catch { /* already gone */ }
+    return; // keep original rather than lose the upload
+  }
+  try { fs.renameSync(tmp, filePath); } catch {
+    try { fs.unlinkSync(tmp); } catch { /* already gone */ }
+  }
+}
+
+// Shared upload preparation: HEIC -> JPEG, content verification,
+// dimension cap, Facebook-limit downscale, metadata strip.
+async function prepareUpload(file) {
+  return withCpuSlot(async () => {
+    let mimetype = await convertHeicToJpegIfNeeded(file.path, file.mimetype);
+    mimetype = validateContent(file.path, mimetype);
+    await rejectOversizedImage(file.path, mimetype);
+    mimetype = await downscalePhotoIfNeeded(file.path, mimetype);
+    await stripMetadata(file.path, mimetype);
+    return mimetype;
+  });
+}
+
 async function addTempMedia(file) {
   const objectName = tempObjectName();
   const entry = {
@@ -298,11 +388,10 @@ async function addTempMedia(file) {
   // HEIC becomes JPEG first (Facebook cannot publish HEIC), then a photo
   // over Facebook's 10 MB limit is shrunk — both before storing, so the
   // local copy and both buckets hold the publishable version.
-  entry.mimetype = await convertHeicToJpegIfNeeded(file.path, file.mimetype);
+  entry.mimetype = await prepareUpload(file);
   if (entry.mimetype === 'image/jpeg' && /\.hei[cf]$/i.test(entry.filename || '')) {
     entry.filename = entry.filename.replace(/\.hei[cf]$/i, '.jpg');
   }
-  entry.mimetype = await downscalePhotoIfNeeded(file.path, entry.mimetype);
   try {
     await mediaStore.uploadToOracle(objectName, file.path, entry.mimetype);
   } catch (e) {
@@ -315,7 +404,7 @@ async function addTempMedia(file) {
       console.error('[media] Neon S3 upload failed:', e.message);
     }
   }
-  await attachPoster(entry, objectName);
+  await withCpuSlot(() => attachPoster(entry, objectName));
   return entry;
 }
 
@@ -355,11 +444,10 @@ async function addMedia(post, file) {
   // HEIC becomes JPEG first (Facebook cannot publish HEIC), then a photo
   // over Facebook's 10 MB limit is shrunk — both before storing, so the
   // local copy and both buckets hold the publishable version.
-  entry.mimetype = await convertHeicToJpegIfNeeded(file.path, file.mimetype);
+  entry.mimetype = await prepareUpload(file);
   if (entry.mimetype === 'image/jpeg' && /\.hei[cf]$/i.test(entry.filename || '')) {
     entry.filename = entry.filename.replace(/\.hei[cf]$/i, '.jpg');
   }
-  entry.mimetype = await downscalePhotoIfNeeded(file.path, entry.mimetype);
   try {
     await mediaStore.uploadToOracle(objectName, file.path, entry.mimetype);
   } catch (e) {
@@ -372,7 +460,7 @@ async function addMedia(post, file) {
       console.error('[media] Neon S3 upload failed:', e.message);
     }
   }
-  await attachPoster(entry, objectName);
+  await withCpuSlot(() => attachPoster(entry, objectName));
   return entry;
 }
 

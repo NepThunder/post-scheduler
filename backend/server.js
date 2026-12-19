@@ -10,6 +10,10 @@ const publisher = require('./src/publisher');
 const facebook = require('./src/facebook');
 
 const app = express();
+// Caddy reverse-proxies from localhost: trust X-Forwarded-For only from
+// loopback so the rate limiter keys on the real client IP, while direct
+// port callers cannot spoof the header.
+app.set('trust proxy', 'loopback');
 // Security headers on every response. CSP is off: this is an API and a
 // media server, not a browser page, and a default CSP could interfere
 // with /uploads. The other headers (nosniff, frameguard, etc.) apply.
@@ -122,17 +126,23 @@ app.post('/api/posts', (req, res) => {
   if (scheduledAt && Number.isNaN(Date.parse(scheduledAt))) {
     return res.status(400).json({ error: 'scheduledAt must be ISO-8601' });
   }
+  if (hashtags !== undefined && hashtags !== null && (typeof hashtags !== 'string' || hashtags.length > 1000)) {
+    return res.status(400).json({ error: 'hashtags must be a string, max 1000 chars' });
+  }
+  if (pageId !== undefined && pageId !== null && !/^\d+$/.test(String(pageId))) {
+    return res.status(400).json({ error: 'pageId must be numeric' });
+  }
   // Same 2-minute rule as PATCH: a post created as scheduled needs a
   // time at least 2 minutes ahead, otherwise the next tick would publish
   // it immediately. publishNow and drafts are exempt.
-  const createStatus = publishNow ? 'publishing' : (STATUSES.has(status) ? status : (scheduledAt ? 'scheduled' : 'draft'));
+  const createStatus = publishNow ? 'publishing' : (['draft', 'scheduled'].includes(status) ? status : (scheduledAt ? 'scheduled' : 'draft'));
   if (createStatus === 'scheduled' && Date.parse(scheduledAt) < Date.now() + 2 * 60 * 1000) {
     return res.status(400).json({ error: 'Pick a time at least 2 minutes ahead.' });
   }
   const post = {
     id: crypto.randomUUID(), type, caption: caption.trim(),
     hashtags: hashtags || null, scheduledAt: scheduledAt || null,
-    status: createStatus,
+    status: createStatus === 'scheduled' && !scheduledAt ? 'draft' : createStatus,
     failureReason: null, facebookPostId: null,
     // Files already uploaded in the background are claimed into the post.
     mediaFiles: store.claimTempMedia(tempMediaIds),
@@ -231,6 +241,12 @@ app.patch('/api/posts/:id', (req, res) => {
   if (scheduledAt !== undefined && scheduledAt !== null && Number.isNaN(Date.parse(scheduledAt))) {
     return res.status(400).json({ error: 'scheduledAt must be ISO-8601' });
   }
+  if (hashtags !== undefined && hashtags !== null && (typeof hashtags !== 'string' || hashtags.length > 1000)) {
+    return res.status(400).json({ error: 'hashtags must be a string, max 1000 chars' });
+  }
+  if (pageId !== undefined && pageId !== null && !/^\d+$/.test(String(pageId))) {
+    return res.status(400).json({ error: 'pageId must be numeric' });
+  }
   if (status !== undefined && !['draft', 'scheduled'].includes(status)) {
     return res.status(400).json({ error: 'status must be draft or scheduled' });
   }
@@ -314,8 +330,11 @@ app.get('/api/pages', asyncHandler(async (req, res) => {
 }));
 
 app.post('/api/pages/connect', async (req, res) => {
-  const { pageId, pageName, accessToken, pictureUrl } = req.body || {};
-  if (!pageId || typeof pageId !== 'string') return res.status(400).json({ error: 'pageId is required' });
+  const { pageId, pageName, accessToken } = req.body || {};
+  if (!pageId || !/^\d+$/.test(String(pageId))) return res.status(400).json({ error: 'pageId must be numeric' });
+  if (pageName !== undefined && (typeof pageName !== 'string' || pageName.length > 200)) {
+    return res.status(400).json({ error: 'pageName must be a string, max 200 chars' });
+  }
   if (!accessToken || typeof accessToken !== 'string') return res.status(400).json({ error: 'accessToken is required' });
   try {
     // Short-lived Page tokens (~1-2h) are exchanged for long-lived ones
@@ -325,8 +344,9 @@ app.post('/api/pages/connect', async (req, res) => {
     // The picture URL is fetched here when the client did not send one,
     // so a Page always gets its picture even if it was connected from an
     // older app/website build.
-    let url = pictureUrl || null;
-    if (!url) url = await facebook.pagePictureUrl(pageId, token);
+    // The picture URL is always fetched from Facebook, never taken from
+    // the client — a stored arbitrary URL would be rendered by clients.
+    const url = await facebook.pagePictureUrl(pageId, token);
     const page = store.upsertPage({
       id: pageId, name: pageName || pageId, accessToken: token,
       pictureUrl: url,
@@ -376,7 +396,7 @@ app.post('/api/auth/verify', asyncHandler(async (req, res) => {
 // Facebook requires. Register this URL in the App Dashboard → Facebook
 // Login → Settings → "User Data Deletion". Without FB_APP_SECRET set,
 // the signature cannot be verified and the request is rejected.
-app.post('/data-deletion', (req, res) => {
+app.post('/data-deletion', express.urlencoded({ extended: false, limit: '16kb' }), (req, res) => {
   const appSecret = process.env.FB_APP_SECRET || '';
   if (!appSecret) return res.status(500).json({ error: 'server misconfigured: FB_APP_SECRET is not set' });
   const signed = (req.body && req.body.signed_request) || '';
@@ -394,7 +414,23 @@ app.post('/data-deletion', (req, res) => {
   } catch {
     return res.status(400).json({ error: 'invalid signed_request payload' });
   }
+  if (payload.algorithm && String(payload.algorithm).toUpperCase() !== 'HMAC-SHA256') {
+    return res.status(400).json({ error: 'unsupported signed_request algorithm' });
+  }
+  // Reject replayed requests: Facebook stamps issued_at (unix seconds).
+  if (payload.issued_at && Math.abs(Date.now() / 1000 - Number(payload.issued_at)) > 3600) {
+    return res.status(401).json({ error: 'stale signed_request' });
+  }
   const userId = payload.user_id || 'unknown';
+  // Only the owner's deletion request may wipe this single-user backend.
+  // FB_OWNER_USER_ID is the owner's app-scoped Facebook user id; without
+  // it set, fail closed rather than deleting everything for any caller
+  // Facebook signs a request for.
+  const ownerId = process.env.FB_OWNER_USER_ID || '';
+  if (!ownerId || String(userId) !== ownerId) {
+    console.error('[data-deletion] rejected request for user', userId, ownerId ? '(not the owner)' : '(FB_OWNER_USER_ID not set)');
+    return res.status(403).json({ error: 'not authorized' });
+  }
   // Delete everything: Pages (revoking their tokens first so they can
   // never publish again), posts + media, and temp staging.
   for (const p of store.allPages()) {
@@ -416,6 +452,10 @@ app.post('/data-deletion', (req, res) => {
   });
 });
 
+app.get('/data-deletion-status', (req, res) => res.json({
+  ok: true, status: 'Deletion requests are processed immediately; stored Pages, posts and media are removed.',
+}));
+
 // Final error handler (must be last, after all routes): every error
 // becomes JSON, never an HTML stack page. Multer and body-parser errors
 // get a clear 413/400; anything else is a 500 without leaking a stack.
@@ -428,6 +468,9 @@ app.use((err, req, res, next) => {
   }
   if (err && err instanceof SyntaxError) {
     return res.status(400).json({ error: 'request body is not valid JSON' });
+  }
+  if (err && err.statusCode === 400) {
+    return res.status(400).json({ error: err.message });
   }
   console.error('[error]', req.method, req.path, err && err.message);
   return res.status(500).json({ error: 'internal error' });

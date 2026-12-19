@@ -90,14 +90,36 @@ async function graph(path, { params = {}, method = 'GET', token } = {}) {
 // connected, the strict check below applies again.
 async function verifyUserToken(userToken) {
   if (!userToken || typeof userToken !== 'string') return null;
-  let accounts;
+  const managed = new Set();
   try {
-    accounts = await graph('/me/accounts', { params: { fields: 'id' }, token: userToken });
+    let after = null;
+    for (let page = 0; page < 10; page++) {
+      const accounts = await graph('/me/accounts', {
+        params: { fields: 'id', limit: 100, ...(after ? { after } : {}) }, token: userToken,
+      });
+      for (const p of accounts?.data || []) managed.add(p.id);
+      after = accounts?.paging?.cursors?.after;
+      if (!after || !(accounts?.data || []).length) break;
+    }
   } catch { return null; }
-  const managed = new Set((accounts?.data || []).map((p) => p.id));
   if (managed.size === 0) return null;
   const connected = store.allPages().map((p) => p.id);
-  if (connected.length === 0) return [...managed][0];
+  if (connected.length === 0) {
+    // Bootstrap is gated when FB_BOOTSTRAP_USER_IDS is set (comma-separated
+    // app-scoped Facebook user ids): only those logins may connect the
+    // first Page. Unset keeps the legacy any-Page-manager behaviour so a
+    // fresh install is never deadlocked, but log it loudly.
+    const allow = (process.env.FB_BOOTSTRAP_USER_IDS || '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (allow.length > 0) {
+      try {
+        const me = await graph('/me', { params: { fields: 'id' }, token: userToken });
+        if (!allow.includes(String(me.id))) return null;
+      } catch { return null; }
+    } else {
+      console.warn('[auth] bootstrap verify accepted a Page manager with no FB_BOOTSTRAP_USER_IDS gate set');
+    }
+    return [...managed][0];
+  }
   for (const id of connected) {
     if (managed.has(id)) return id;
   }
@@ -345,7 +367,10 @@ async function exchangeLongLivedToken(shortToken) {
   const appId = process.env.FB_APP_ID;
   const appSecret = process.env.FB_APP_SECRET;
   if (!appId || !appSecret) return { token: shortToken, longLived: false };
+  // POST form body, not a GET query string — the app secret and the
+  // token must not land in URL logs.
   const data = await graph('/oauth/access_token', {
+    method: 'POST',
     params: {
       grant_type: 'fb_exchange_token',
       client_id: appId,
