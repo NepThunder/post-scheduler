@@ -397,7 +397,7 @@ fun PublishScreen(
                 val timeState = rememberTimePickerState(
                     initialHour = targetCal.get(Calendar.HOUR_OF_DAY),
                     initialMinute = targetCal.get(Calendar.MINUTE),
-                    is24Hour = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
+                    is24Hour = false
                 )
                 // When the picked day is today, a past time cannot be
                 // picked — the picker is moved to the earliest schedulable

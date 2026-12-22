@@ -53,7 +53,7 @@ fun dayLabel(millis: Long): String {
     return SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(millis))
 }
 
-private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+private val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
 
 /** "Today · 21:58" — the post's exact scheduled time, as shown on a card. */
 fun scheduledTimeLabel(millis: Long): String {

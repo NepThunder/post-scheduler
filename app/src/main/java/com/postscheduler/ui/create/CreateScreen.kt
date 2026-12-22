@@ -143,7 +143,7 @@ fun CreateScreen(
     val timeState = rememberTimePickerState(
         initialHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
         initialMinute = 0,
-        is24Hour = android.text.format.DateFormat.is24HourFormat(context)
+        is24Hour = false
     )
     // When the picked day is today, a past time cannot be picked — the
     // picker is moved to the earliest schedulable time (now + 2 min), so
@@ -500,7 +500,7 @@ fun CreateScreen(
                     )
                     Text(
                         schedule?.let {
-                            SimpleDateFormat("HH:mm, d MMM", Locale.getDefault())
+                            SimpleDateFormat("h:mm a, d MMM", Locale.getDefault())
                                 .format(Date(it)) + if (saveAsDraft) " (planned — draft)" else ""
                         } ?: "No time — saves as a draft",
                         style = MaterialTheme.typography.bodyLarge
