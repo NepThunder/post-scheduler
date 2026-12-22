@@ -204,6 +204,25 @@ async function applyReelThumbnail(videoId, thumbnailFile, page) {
   }
 }
 
+
+// Post the first comment right after publishing. Best-effort with
+// retries (Facebook may need a moment before the post accepts
+// comments); a failure is logged and never fails or duplicates the post.
+async function postFirstComment(targetId, page, text) {
+  if (!targetId || !text) return;
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      await graph(`/${targetId}/comments`, {
+        params: { message: text }, method: 'POST', token: page.token,
+      });
+      return;
+    } catch (e) {
+      if (attempt === 4) console.error('[facebook] first comment failed for', targetId, e.message);
+      else await new Promise((r) => setTimeout(r, attempt * 5000));
+    }
+  }
+}
+
 async function publishPost(post, mediaFiles) {
   const page = pageFor(post);
   if (!page) {
@@ -214,6 +233,7 @@ async function publishPost(post, mediaFiles) {
   if (mediaFiles.length === 0) {
     const body = await graph(`/${page.id}/feed`, { params, method: 'POST', token: page.token });
     if (post.aiGenerated && body.id) await applyAiLabel(body.id, page);
+    if (post.firstComment && body.id) await postFirstComment(body.id, page, post.firstComment);
     return { ok: true, facebookPostId: body.id };
   }
   if (post.type === 'reel') return publishReel(post, mediaFiles, page);
@@ -223,6 +243,7 @@ async function publishPost(post, mediaFiles) {
       method: 'POST', token: page.token,
     });
     if (post.aiGenerated && body.id) await applyAiLabel(body.id, page);
+    if (post.firstComment && body.id) await postFirstComment(body.id, page, post.firstComment);
     return { ok: true, facebookPostId: body.id };
   }
   const attached = [];
@@ -237,6 +258,7 @@ async function publishPost(post, mediaFiles) {
     method: 'POST', token: page.token,
   });
   if (post.aiGenerated && body.id) await applyAiLabel(body.id, page);
+  if (post.firstComment && body.id) await postFirstComment(body.id, page, post.firstComment);
   return { ok: true, facebookPostId: body.id };
 }
 
@@ -424,6 +446,7 @@ async function publishReel(post, mediaFiles, page) {
     method: 'POST', token: page.token,
   });
   if (post.thumbnailFile) await applyReelThumbnail(videoId, post.thumbnailFile, page);
+  if (post.firstComment) await postFirstComment(videoId, page, post.firstComment);
   return { ok: true, facebookPostId: finish.post_id || finish.id };
 }
 

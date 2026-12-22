@@ -240,6 +240,8 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
     // and clears the flag — the loaded post is the baseline.
     private val _caption = MutableStateFlow("")
     val caption: StateFlow<String> = _caption.asStateFlow()
+    private val _firstComment = MutableStateFlow("")
+    val firstComment: StateFlow<String> = _firstComment.asStateFlow()
     private val _schedule = MutableStateFlow<Long?>(defaultScheduleMillis())
     val schedule: StateFlow<Long?> = _schedule.asStateFlow()
     // True once the user has picked a time themselves (date/time picker,
@@ -252,6 +254,7 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
     val dirty: StateFlow<Boolean> = _dirty.asStateFlow()
 
     fun setCaption(text: String) { _caption.value = text; _dirty.value = true; persistPending() }
+    fun setFirstComment(text: String) { _firstComment.value = text; _dirty.value = true; persistPending() }
     fun setSchedule(ms: Long?) { _schedule.value = ms; _scheduleUserSet.value = true; _dirty.value = true; persistPending() }
     fun setSaveAsDraft(v: Boolean) { _saveAsDraft.value = v; _dirty.value = true }
 
@@ -272,6 +275,7 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
         _existingThumbnailUrl.value = null
         thumbnailCleared = false
         _caption.value = ""
+        _firstComment.value = ""
         _schedule.value = defaultScheduleMillis()
         _scheduleUserSet.value = false
         _saveAsDraft.value = false
@@ -307,6 +311,7 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
         thumbnailCleared = false
         _type.value = post.type
         _caption.value = post.caption
+        _firstComment.value = post.firstComment
         _schedule.value = post.scheduledAtMillis
         _scheduleUserSet.value = false
         _saveAsDraft.value = false
@@ -345,7 +350,8 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
                 PlannerRepository.PendingComposer(
                     _type.value, caption, schedule, selectedPageId.value, done,
                     aiGenerated = _aiGenerated.value,
-                    thumbnailTempId = _thumbnail.value?.takeIf { it.state == UploadState.DONE }?.tempId
+                    thumbnailTempId = _thumbnail.value?.takeIf { it.state == UploadState.DONE }?.tempId,
+                    firstComment = if (_type.value == PostType.STORY) "" else _firstComment.value
                 )
             )
         }
@@ -377,7 +383,7 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
             return@launch
         }
         val type = if ((snap.type == PostType.REEL || snap.type == PostType.STORY) && snap.tempMediaIds.size != 1) PostType.POST else snap.type
-        val dto = repo.createRemoteDraft(type, snap.caption, snap.tempMediaIds, snap.scheduledAtMillis, snap.pageId, snap.aiGenerated, snap.thumbnailTempId)
+        val dto = repo.createRemoteDraft(type, snap.caption, snap.tempMediaIds, snap.scheduledAtMillis, snap.pageId, snap.aiGenerated, snap.thumbnailTempId, snap.firstComment)
             ?: run {
                 android.util.Log.w("RecoverDraft", "backend unreachable, snapshot kept for next launch")
                 return@launch // backend unreachable — keep the snapshot, retry next launch
@@ -488,13 +494,14 @@ class CreateViewModel(app: Application) : AndroidViewModel(app) {
                     keepMedia = keepMedia,
                     aiGenerated = _aiGenerated.value,
                     thumbnailTempId = _thumbnail.value?.tempId,
-                    clearThumbnail = thumbnailCleared
+                    clearThumbnail = thumbnailCleared,
+                    firstComment = _firstComment.value
                 )
                 if (publishNow) repo.publishNow(updated)
                 editingPost = null
                 _keptExisting.value = emptyList()
             } else {
-                repo.createPost(_type.value, caption, mediaUris, tempMediaIds, scheduledAtMillis, publishNow, saveAsDraft, _aiGenerated.value, _thumbnail.value?.tempId)
+                repo.createPost(_type.value, caption, mediaUris, tempMediaIds, scheduledAtMillis, publishNow, saveAsDraft, _aiGenerated.value, _thumbnail.value?.tempId, _firstComment.value)
             }
         }.onSuccess {
             resetMediaAfterSave()

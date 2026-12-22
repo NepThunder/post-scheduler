@@ -104,6 +104,7 @@ fun CreateScreen(
     // Caption, schedule and draft flag live in the ViewModel (not here)
     // so the tab-switch dialog can save without this screen.
     val caption by vm.caption.collectAsState()
+    val firstComment by vm.firstComment.collectAsState()
     val schedule by vm.schedule.collectAsState()
     val saveAsDraft by vm.saveAsDraft.collectAsState()
     var pageMenuExpanded by remember { mutableStateOf(false) }
@@ -331,6 +332,14 @@ fun CreateScreen(
                 label = { Text("Caption") },
                 placeholder = { Text("Write a caption…") },
                 modifier = Modifier.fillMaxWidth().height(140.dp),
+                shape = RoundedCornerShape(12.dp)
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = firstComment, onValueChange = { vm.setFirstComment(it) },
+                label = { Text("First comment (optional)") },
+                placeholder = { Text("Posted as the first comment right after publishing…") },
+                modifier = Modifier.fillMaxWidth().height(90.dp),
                 shape = RoundedCornerShape(12.dp)
             )
             Spacer(Modifier.height(20.dp))

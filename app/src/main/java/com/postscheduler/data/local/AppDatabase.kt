@@ -15,7 +15,7 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
-@Database(entities = [Post::class, InsightEntity::class], version = 3, exportSchema = false)
+@Database(entities = [Post::class, InsightEntity::class], version = 4, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun postDao(): PostDao
     abstract fun insightDao(): InsightDao

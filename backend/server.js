@@ -81,6 +81,7 @@ function toDto(p) {
     failureReason: p.failureReason || null, facebookPostId: p.facebookPostId || null,
     pageId: p.pageId || null,
     aiGenerated: p.aiGenerated === true,
+    firstComment: p.firstComment || null,
     thumbnail: p.thumbnailFile ? {
       url: `${(process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '')}/uploads/${path.basename(p.thumbnailFile.path)}`,
       mimetype: p.thumbnailFile.mimetype, filename: p.thumbnailFile.filename,
@@ -121,7 +122,7 @@ app.get('/api/drafts', (req, res) => res.json(
 ));
 
 app.post('/api/posts', (req, res) => {
-  const { type, caption, hashtags, scheduledAt, status, publishNow, pageId, tempMediaIds, aiGenerated, thumbnailTempId } = req.body || {};
+  const { type, caption, hashtags, scheduledAt, status, publishNow, pageId, tempMediaIds, aiGenerated, thumbnailTempId, firstComment } = req.body || {};
   if (!TYPES.has(type)) return res.status(400).json({ error: 'type must be post, reel or story' });
   // Caption may be empty (stories have none; a reel or post can be media-only).
   // The clients still require text OR media before they send anything.
@@ -147,9 +148,13 @@ app.post('/api/posts', (req, res) => {
   if (aiGenerated !== undefined && typeof aiGenerated !== 'boolean') {
     return res.status(400).json({ error: 'aiGenerated must be a boolean' });
   }
+  if (firstComment !== undefined && firstComment !== null && (typeof firstComment !== 'string' || firstComment.length > MAX_CAPTION_CHARS)) {
+    return res.status(400).json({ error: `firstComment must be a string, max ${MAX_CAPTION_CHARS} chars` });
+  }
   const post = {
     id: crypto.randomUUID(), type, caption: caption.trim(),
     aiGenerated: aiGenerated === true,
+    firstComment: type === 'story' ? null : ((firstComment || '').trim() || null),
     thumbnailFile: type === 'reel' ? store.claimThumbnail(thumbnailTempId) : null,
     hashtags: hashtags || null, scheduledAt: scheduledAt || null,
     status: createStatus === 'scheduled' && !scheduledAt ? 'draft' : createStatus,
@@ -241,7 +246,7 @@ app.patch('/api/posts/:id', (req, res) => {
   if (post.status === 'published' || post.status === 'publishing') {
     return res.status(400).json({ error: 'a published post cannot be edited' });
   }
-  const { type, caption, hashtags, scheduledAt, status, pageId, tempMediaIds, keepMedia, aiGenerated, thumbnailTempId, clearThumbnail } = req.body || {};
+  const { type, caption, hashtags, scheduledAt, status, pageId, tempMediaIds, keepMedia, aiGenerated, thumbnailTempId, clearThumbnail, firstComment } = req.body || {};
   if (type !== undefined && !TYPES.has(type)) {
     return res.status(400).json({ error: 'type must be post, reel or story' });
   }
@@ -276,7 +281,11 @@ app.patch('/api/posts/:id', (req, res) => {
   if (aiGenerated !== undefined && typeof aiGenerated !== 'boolean') {
     return res.status(400).json({ error: 'aiGenerated must be a boolean' });
   }
+  if (firstComment !== undefined && firstComment !== null && (typeof firstComment !== 'string' || firstComment.length > MAX_CAPTION_CHARS)) {
+    return res.status(400).json({ error: `firstComment must be a string, max ${MAX_CAPTION_CHARS} chars` });
+  }
   if (type !== undefined) post.type = type;
+  if (firstComment !== undefined) post.firstComment = post.type === 'story' ? null : ((firstComment || '').trim() || null);
   if (aiGenerated !== undefined) post.aiGenerated = aiGenerated;
   if (clearThumbnail === true && post.thumbnailFile) {
     media.deleteMedia({ mediaFiles: [], thumbnailFile: post.thumbnailFile });

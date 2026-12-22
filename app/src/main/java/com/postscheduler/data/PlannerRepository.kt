@@ -178,7 +178,8 @@ class PlannerRepository(context: Context) {
         val pageId: String?,
         val tempMediaIds: List<String>,
         val aiGenerated: Boolean = false,
-        val thumbnailTempId: String? = null
+        val thumbnailTempId: String? = null,
+        val firstComment: String = ""
     )
 
     suspend fun savePendingComposer(pending: PendingComposer?) {
@@ -195,6 +196,7 @@ class PlannerRepository(context: Context) {
             put("tempMediaIds", org.json.JSONArray(pending.tempMediaIds))
             put("aiGenerated", pending.aiGenerated)
             put("thumbnailTempId", pending.thumbnailTempId ?: JSONObject.NULL)
+            put("firstComment", pending.firstComment)
         }.toString()
         settings.savePendingComposer(json)
     }
@@ -214,7 +216,8 @@ class PlannerRepository(context: Context) {
                     List(arr.length()) { arr.getString(it) }
                 } ?: emptyList(),
                 aiGenerated = o.optBoolean("aiGenerated", false),
-                thumbnailTempId = if (o.isNull("thumbnailTempId")) null else o.optString("thumbnailTempId").ifBlank { null }
+                thumbnailTempId = if (o.isNull("thumbnailTempId")) null else o.optString("thumbnailTempId").ifBlank { null },
+                firstComment = o.optString("firstComment", "")
             )
         }.getOrNull()
     }
@@ -230,7 +233,8 @@ class PlannerRepository(context: Context) {
         scheduledAtMillis: Long?,
         pageId: String?,
         aiGenerated: Boolean = false,
-        thumbnailTempId: String? = null
+        thumbnailTempId: String? = null,
+        firstComment: String = ""
     ): PostDto? = runCatching {
         api().createPost(
             CreatePostRequest(
@@ -239,7 +243,8 @@ class PlannerRepository(context: Context) {
                 status = "draft", publishNow = false, pageId = pageId,
                 tempMediaIds = tempMediaIds.ifEmpty { null },
                 aiGenerated = aiGenerated,
-                thumbnailTempId = if (type == PostType.REEL) thumbnailTempId else null
+                thumbnailTempId = if (type == PostType.REEL) thumbnailTempId else null,
+                firstComment = firstComment.ifBlank { null }
             )
         )
     }.getOrNull()
@@ -253,7 +258,8 @@ class PlannerRepository(context: Context) {
         publishNow: Boolean,
         saveAsDraft: Boolean = false,
         aiGenerated: Boolean = false,
-        thumbnailTempId: String? = null
+        thumbnailTempId: String? = null,
+        firstComment: String = ""
     ): Post {
         val post = Post(
             id = UUID.randomUUID().toString(),
@@ -274,7 +280,8 @@ class PlannerRepository(context: Context) {
             // Page's queue immediately instead of waiting for the next
             // backend sync to fill it in.
             pageId = currentPageId(),
-            aiGenerated = aiGenerated
+            aiGenerated = aiGenerated,
+            firstComment = if (type == PostType.STORY) "" else firstComment.trim()
         )
         dao.upsert(post)
         // Best-effort backend sync; local copy stays even if this fails.
@@ -288,7 +295,8 @@ class PlannerRepository(context: Context) {
                     pageId = currentPageId(),
                     tempMediaIds = tempMediaIds.ifEmpty { null },
                     aiGenerated = aiGenerated,
-                    thumbnailTempId = if (type == PostType.REEL) thumbnailTempId else null
+                    thumbnailTempId = if (type == PostType.REEL) thumbnailTempId else null,
+                    firstComment = post.firstComment.ifBlank { null }
                 )
             )
             // Re-key the local row by the backend id (dropping the random
@@ -330,7 +338,8 @@ class PlannerRepository(context: Context) {
         keepMedia: List<String>? = null,
         aiGenerated: Boolean = false,
         thumbnailTempId: String? = null,
-        clearThumbnail: Boolean = false
+        clearThumbnail: Boolean = false,
+        firstComment: String = ""
     ): Post {
         val keptUris = keptExistingMedia.joinToString(",")
         val updated = post.copy(
@@ -342,6 +351,7 @@ class PlannerRepository(context: Context) {
             status = if (saveAsDraft || scheduledAtMillis == null) PostStatus.DRAFT else PostStatus.SCHEDULED,
             failureReason = null,
             aiGenerated = aiGenerated,
+            firstComment = if (type == PostType.STORY) "" else firstComment.trim(),
             thumbnailUrl = if (clearThumbnail) null else post.thumbnailUrl,
             updatedAtMillis = System.currentTimeMillis()
         )
@@ -358,7 +368,8 @@ class PlannerRepository(context: Context) {
                     keepMedia = keepMedia,
                     aiGenerated = aiGenerated,
                     thumbnailTempId = if (type == PostType.REEL) thumbnailTempId else null,
-                    clearThumbnail = clearThumbnail
+                    clearThumbnail = clearThumbnail,
+                    firstComment = updated.firstComment.ifBlank { null }
                 )
             )
         }.onFailure { e ->
@@ -512,7 +523,8 @@ private fun com.postscheduler.data.remote.PostDto.toLocal(): Post {
         },
         scheduledAtMillis = millis, status = status,
         failureReason = failureReason, backendId = id, publishedPostId = facebookPostId,
-        pageId = pageId, aiGenerated = aiGenerated, thumbnailUrl = thumbnail?.url
+        pageId = pageId, aiGenerated = aiGenerated, thumbnailUrl = thumbnail?.url,
+        firstComment = firstComment ?: ""
     )
 }
 

@@ -23,6 +23,7 @@ data class Post(
     val pageId: String? = null, // Facebook Page this post belongs to — the queue/drafts only show the selected Page's posts
     val aiGenerated: Boolean = false, // AI-generated disclosure label on publish
     val thumbnailUrl: String? = null, // custom reel cover (backend URL after sync)
+    val firstComment: String = "", // posted as first comment right after publish (post/reel)
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
 ) {

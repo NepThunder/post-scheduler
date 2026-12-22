@@ -13,6 +13,7 @@ CREATE TABLE posts (
   media_files CLOB DEFAULT '[]',
   ai_generated NUMBER(1) DEFAULT 0,
   thumbnail_file CLOB,
+  first_comment CLOB,
   created_at TIMESTAMP NOT NULL,
   updated_at TIMESTAMP NOT NULL
 );

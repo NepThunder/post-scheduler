@@ -54,6 +54,7 @@ function rowToPost(r) {
     mediaFiles: JSON.parse(r.MEDIA_FILES || '[]'),
     aiGenerated: r.AI_GENERATED === 1,
     thumbnailFile: r.THUMBNAIL_FILE ? JSON.parse(r.THUMBNAIL_FILE) : null,
+    firstComment: r.FIRST_COMMENT || null,
     createdAt: toIso(r.CREATED_AT), updatedAt: toIso(r.UPDATED_AT),
   };
 }
@@ -76,6 +77,7 @@ function postBinds(p) {
     media_files: JSON.stringify(p.mediaFiles || []),
     ai_generated: p.aiGenerated ? 1 : 0,
     thumbnail_file: p.thumbnailFile ? JSON.stringify(p.thumbnailFile) : null,
+    first_comment: p.firstComment || null,
     created_at: p.createdAt ? new Date(p.createdAt) : new Date(),
     updated_at: p.updatedAt ? new Date(p.updatedAt) : new Date(),
   };
@@ -87,12 +89,12 @@ async function upsertPost(post) {
     `MERGE INTO posts dst USING (SELECT :id AS id FROM dual) src ON (dst.id = src.id)
      WHEN MATCHED THEN UPDATE SET type=:type, caption=:caption, hashtags=:hashtags,
        scheduled_at=:scheduled_at, status=:status, failure_reason=:failure_reason,
-       facebook_post_id=:facebook_post_id, page_id=:page_id, media_files=:media_files, ai_generated=:ai_generated, thumbnail_file=:thumbnail_file,
+       facebook_post_id=:facebook_post_id, page_id=:page_id, media_files=:media_files, ai_generated=:ai_generated, thumbnail_file=:thumbnail_file, first_comment=:first_comment,
        created_at=:created_at, updated_at=:updated_at
      WHEN NOT MATCHED THEN INSERT (id, type, caption, hashtags, scheduled_at, status,
-       failure_reason, facebook_post_id, page_id, media_files, ai_generated, thumbnail_file, created_at, updated_at)
+       failure_reason, facebook_post_id, page_id, media_files, ai_generated, thumbnail_file, first_comment, created_at, updated_at)
        VALUES (:id, :type, :caption, :hashtags, :scheduled_at, :status,
-       :failure_reason, :facebook_post_id, :page_id, :media_files, :ai_generated, :thumbnail_file, :created_at, :updated_at)`,
+       :failure_reason, :facebook_post_id, :page_id, :media_files, :ai_generated, :thumbnail_file, :first_comment, :created_at, :updated_at)`,
     b, { autoCommit: true },
   ));
 }
@@ -139,7 +141,7 @@ async function setSetting(key, value) {
 async function getAll() {
   return withConnection(async (conn) => {
     const posts = await conn.execute(
-      'SELECT id, type, caption, hashtags, scheduled_at, status, failure_reason, facebook_post_id, page_id, media_files, ai_generated, thumbnail_file, created_at, updated_at FROM posts',
+      'SELECT id, type, caption, hashtags, scheduled_at, status, failure_reason, facebook_post_id, page_id, media_files, ai_generated, thumbnail_file, first_comment, created_at, updated_at FROM posts',
       [], { outFormat: oracledb.OUT_FORMAT_OBJECT },
     );
     const pages = await conn.execute(
