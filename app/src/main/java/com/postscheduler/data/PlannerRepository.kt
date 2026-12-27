@@ -13,6 +13,7 @@ import com.postscheduler.data.remote.InsightsDto
 import com.postscheduler.data.remote.PlannerApi
 import com.postscheduler.data.remote.PostDto
 import com.postscheduler.data.remote.toApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flatMapLatest
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -304,9 +305,7 @@ class PlannerRepository(context: Context) {
             // instead of adding a second copy of the post.
             dao.delete(post.id)
             dao.upsert(post.copy(id = dto.id, backendId = dto.id, thumbnailUrl = dto.thumbnail?.url))
-            if (publishNow) {
-                runCatching { api().publishNow(dto.id) }
-            }
+            if (publishNow) awaitPublish(dto.id)
         }.onFailure { e ->
             val msg = backendMessage(e)
             dao.upsert(post.copy(status = PostStatus.FAILED, failureReason = msg))
@@ -409,6 +408,22 @@ class PlannerRepository(context: Context) {
         return updated
     }
 
+    // The backend publishes in the background and answers immediately;
+    // poll until it lands. A timeout leaves the row PUBLISHING — the
+    // next queue refresh reconciles it — never FAILED, which invited a
+    // retry that published a duplicate.
+    private suspend fun awaitPublish(backendId: String) {
+        repeat(100) {
+            delay(3000)
+            val dto = runCatching { api().allPosts().firstOrNull { it.id == backendId } }.getOrNull()
+            if (dto != null && !dto.status.equals("publishing", ignoreCase = true)) {
+                dao.deleteDuplicatesForBackendId(dto.id)
+                dao.upsert(dto.toLocal())
+                return
+            }
+        }
+    }
+
     suspend fun publishNow(post: Post) {
         dao.upsert(post.copy(status = PostStatus.PUBLISHING))
         val backendId = post.backendId
@@ -419,7 +434,7 @@ class PlannerRepository(context: Context) {
         }
         runCatching {
             api().publishNow(backendId)
-            dao.upsert(post.copy(status = PostStatus.PUBLISHED))
+            awaitPublish(backendId)
         }.onFailure { e ->
             // The publish request may have reached the backend and
             // succeeded while its response was lost (connection abort /

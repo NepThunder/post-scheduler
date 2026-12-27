@@ -217,6 +217,13 @@ async function postFirstComment(targetId, page, text) {
       });
       return;
     } catch (e) {
+      // A permission error (#200) will not fix itself in seconds — the
+      // Page token lacks pages_manage_engagement. Fail fast instead of
+      // adding ~30s of retries to every publish.
+      if (/\(#200\)|sufficient permissions/.test(e.message)) {
+        console.error('[facebook] first comment failed for', targetId, e.message);
+        return;
+      }
       if (attempt === 4) console.error('[facebook] first comment failed for', targetId, e.message);
       else await new Promise((r) => setTimeout(r, attempt * 5000));
     }

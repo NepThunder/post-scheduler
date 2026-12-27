@@ -166,7 +166,13 @@ app.post('/api/posts', (req, res) => {
   };
   store.upsertPost(post);
   if (publishNow) {
-    publisher.publishOne(post).then((done) => res.json(toDto(done))).catch((e) => res.status(500).json({ error: e.message }));
+    // Publish in the background and answer immediately. Holding this
+    // request open for a whole reel upload (plus first-comment retries)
+    // outlived the app's read timeout: it saw "connection abort", marked
+    // the post FAILED, and a retry published a duplicate. Clients poll
+    // the post status instead.
+    publisher.publishOne(post).catch((e) => console.error('[publish] background publish failed', post.id, e.message));
+    res.status(201).json(toDto(post));
   } else {
     res.status(201).json(toDto(post));
   }
@@ -341,8 +347,8 @@ app.post('/api/posts/:id/publish-now', asyncHandler(async (req, res) => {
   if (post.status === 'published' && post.facebookPostId) {
     return res.json(toDto(post));
   }
-  const done = await publisher.publishOne(post);
-  res.json(toDto(done));
+  publisher.publishOne(post).catch((e) => console.error('[publish] background publish failed', post.id, e.message));
+  res.json(toDto({ ...post, status: 'publishing' }));
 }));
 
 app.get('/api/queue/state', (req, res) => res.json({ paused: store.isQueuePaused() }));
