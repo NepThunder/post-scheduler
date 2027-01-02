@@ -127,17 +127,12 @@ class PageViewModel(app: Application) : AndroidViewModel(app) {
         _fbLoggingIn.value = true
         fbActivity = activity
         fbPublishStepDone = false
-        // pages_read_user_content is NOT requested here: the app does not
-        // have it (the Page token never carries it, and comments do not
-        // load), and requesting a permission the live app has not been
-        // granted makes Facebook reject the whole login — the login dialog
-        // loops back to the sign-in page instead of completing, even when
-        // the account is already signed in to the Facebook app. Posting,
-        // scheduling and Insights do not need it; only loading Page
-        // comments does, and that already does not work without it.
+        // pages_read_user_content is a documented dependency of
+        // pages_manage_engagement (first comments fail with (#200)
+        // without it), added to the app in the console 2027-01-02.
         LoginManager.getInstance().logInWithReadPermissions(
             activity,
-            listOf("public_profile", "pages_show_list", "pages_read_engagement", "business_management", "read_insights")
+            listOf("public_profile", "pages_show_list", "pages_read_engagement", "pages_read_user_content", "business_management", "read_insights")
         )
     }
 
