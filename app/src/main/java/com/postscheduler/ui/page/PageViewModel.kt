@@ -120,7 +120,7 @@ class PageViewModel(app: Application) : AndroidViewModel(app) {
         // comments does, and that already does not work without it.
         LoginManager.getInstance().logInWithReadPermissions(
             activity,
-            listOf("public_profile", "pages_show_list", "pages_read_engagement", "pages_manage_posts", "business_management", "read_insights")
+            listOf("public_profile", "pages_show_list", "pages_read_engagement", "pages_manage_posts", "pages_manage_engagement", "business_management", "read_insights")
         )
     }
 
