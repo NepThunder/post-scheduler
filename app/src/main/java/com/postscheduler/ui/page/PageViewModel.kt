@@ -49,6 +49,8 @@ class PageViewModel(app: Application) : AndroidViewModel(app) {
     private val _fbLoggingIn = MutableStateFlow(false)
     val fbLoggingIn: StateFlow<Boolean> = _fbLoggingIn.asStateFlow()
     private var fbCallbackRegistered = false
+    private var fbActivity: Activity? = null
+    private var fbPublishStepDone = false
 
     init {
         refresh()
@@ -92,6 +94,19 @@ class PageViewModel(app: Application) : AndroidViewModel(app) {
                 callbackManager,
                 object : FacebookCallback<LoginResult> {
                     override fun onSuccess(result: LoginResult) {
+                        // pages_manage_posts / pages_manage_engagement are
+                        // publish permissions: Facebook silently drops them
+                        // from a read-permissions login, so the Page token
+                        // never carries them and first comments fail with
+                        // (#200). Request them in a second publish step.
+                        val publishPerms = listOf("pages_manage_posts", "pages_manage_engagement")
+                        val missing = publishPerms.filter { it !in result.accessToken.permissions }
+                        val act = fbActivity
+                        if (!fbPublishStepDone && missing.isNotEmpty() && act != null) {
+                            fbPublishStepDone = true
+                            LoginManager.getInstance().logInWithPublishPermissions(act, publishPerms)
+                            return
+                        }
                         _fbLoggingIn.value = false
                         fetchFacebookPages(result.accessToken)
                     }
@@ -110,6 +125,8 @@ class PageViewModel(app: Application) : AndroidViewModel(app) {
         }
         _fbStatus.value = null
         _fbLoggingIn.value = true
+        fbActivity = activity
+        fbPublishStepDone = false
         // pages_read_user_content is NOT requested here: the app does not
         // have it (the Page token never carries it, and comments do not
         // load), and requesting a permission the live app has not been
@@ -120,7 +137,7 @@ class PageViewModel(app: Application) : AndroidViewModel(app) {
         // comments does, and that already does not work without it.
         LoginManager.getInstance().logInWithReadPermissions(
             activity,
-            listOf("public_profile", "pages_show_list", "pages_read_engagement", "pages_manage_posts", "pages_manage_engagement", "business_management", "read_insights")
+            listOf("public_profile", "pages_show_list", "pages_read_engagement", "business_management", "read_insights")
         )
     }
 
